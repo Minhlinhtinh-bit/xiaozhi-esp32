@@ -241,13 +241,15 @@ static const char* weather_code_to_vi(int code) {
 }
 
 static void fetch_hanoi_weather() {
-     auto network = Board::GetInstance().GetNetwork();
+    auto network = Board::GetInstance().GetNetwork();
     if (!network) return;
     auto http = network->CreateHttp(0);
     if (!http) return;
 
     std::string url = "https://";
-    url += "api." "open-meteo.com" "/v1/forecast";
+    url += "api.";
+    url += "open-meteo.com";
+    url += "/v1/forecast";
     url += "?latitude=21.0285&longitude=105.8542&current=temperature_2m,relative_humidity_2m,weather_code&timezone=Asia%2FBangkok";
 
     if (http->Open("GET", url)) {
@@ -415,6 +417,7 @@ private:
         lv_indev_set_disp(indev, lv_display_get_default());
     }
 
+public:
     void InitializeHomeUi() {
         if (!lvgl_port_lock(500)) return;
 
@@ -514,7 +517,6 @@ private:
                            });
     }
 
-public:
     LCDWikiES3C35P_Board() : boot_button_(BOOT_BUTTON_GPIO) {
         InitializeI2c();
         InitializeQspiBus();
@@ -523,7 +525,13 @@ public:
         InitializeButtons();
         InitializeTools();
         GetBacklight()->RestoreBrightness();
-        InitializeHomeUi();
+        xTaskCreatePinnedToCore(
+            [](void* param) {
+                vTaskDelay(pdMS_TO_TICKS(2000));
+                static_cast<LCDWikiES3C35P_Board*>(param)->InitializeHomeUi();
+                vTaskDelete(nullptr);
+            },
+            "init_home_ui", 6144, this, 3, nullptr, 1);
     }
 
     virtual AudioCodec* GetAudioCodec() override {
