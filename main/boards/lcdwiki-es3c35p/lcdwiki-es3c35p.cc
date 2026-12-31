@@ -586,7 +586,7 @@ public:
         GetBacklight()->RestoreBrightness();
         xTaskCreatePinnedToCore(
             [](void* param) {
-                vTaskDelay(pdMS_TO_TICKS());
+                vTaskDelay(pdMS_TO_TICKS(400));
                 static_cast<LCDWikiES3C35P_Board*>(param)->InitializeHomeUi();
                 vTaskDelete(nullptr);
             },
