@@ -231,13 +231,13 @@ public:
 
 // ---- Cập nhật thời tiết Hà Nội từ Open-Meteo ----
 static const char* weather_code_to_vi(int code) {
-    if (code == 0) return "Trời quang";
-    if (code <= 3) return "Có mây";
-    if (code == 45 || code == 48) return "Sương mù";
-    if (code >= 51 && code <= 67) return "Có mưa";
-    if (code >= 80 && code <= 82) return "Mưa rào";
-    if (code >= 95) return "Có dông";
-    return "Nhiều mây";
+    if (code == 0) return "Clear";
+    if (code <= 3) return "Cloudy";
+    if (code == 45 || code == 48) return "Fog";
+    if (code >= 51 && code <= 67) return "Rain";
+    if (code >= 80 && code <= 82) return "Showers";
+    if (code >= 95) return "Thunderstorm";
+    return "Overcast";
 }
 
 static void fetch_hanoi_weather() {
@@ -293,8 +293,8 @@ static void clock_and_weather_task(void* arg) {
         localtime_r(&now, &timeinfo);
 
         if (timeinfo.tm_year > (2020 - 1900)) {
-            char time_buf[24];
-            char date_buf[32];
+            char time_buf[32];
+            char date_buf[];
             snprintf(time_buf, sizeof(time_buf), "%02d:%02d", timeinfo.tm_hour, timeinfo.tm_min);
             snprintf(date_buf, sizeof(date_buf), "%02d/%02d/%04d", timeinfo.tm_mday,
                      timeinfo.tm_mon + 1, timeinfo.tm_year + 1900);
