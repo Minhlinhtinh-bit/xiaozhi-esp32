@@ -1,0 +1,16 @@
+name: ES3C35P
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v7
+      - shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          python scripts/build.py lcdwiki-es3c35p --name lcdwiki-es3c35p
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xiaozhi-es3c35p
+          path: build/merged-binary.bin
