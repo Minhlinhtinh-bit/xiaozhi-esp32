@@ -503,13 +503,13 @@ public:
             hide_home_screen();
             auto& app = Application::GetInstance();
             if (action && strcmp(action, "radio") == 0) {
-                app.SendWakeWordDetected("Mở đài phát thanh VOV giao thông");
+                app.HandleWakeWordDetectedEvent("Mở đài phát thanh VOV giao thông");
             } else if (action && strcmp(action, "youtube") == 0) {
-                app.SendWakeWordDetected("Mở nhạc trên YouTube");
+                app.HandleWakeWordDetectedEvent("Mở nhạc trên YouTube");
             } else if (action && strcmp(action, "zingmp3") == 0) {
-                app.SendWakeWordDetected("Mở bảng xếp hạng nhạc trẻ Zing MP3");
+                app.HandleWakeWordDetectedEvent("Mở bảng xếp hạng nhạc trẻ Zing MP3");
             } else if (action && strcmp(action, "spotify") == 0) {
-                app.SendWakeWordDetected("Mở danh sách nhạc hot trên Spotify");
+                app.HandleWakeWordDetectedEvent("Mở danh sách nhạc hot trên Spotify");
             } else {
                 app.ToggleChatState();
             }
