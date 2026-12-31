@@ -247,7 +247,7 @@ static void fetch_hanoi_weather() {
     if (!http) return;
 
     std::string url = "https://";
-    url += "open-meteo.com";
+    url += "api." "open-meteo.com" "/v1/forecast";
     url += "?latitude=21.0285&longitude=105.8542&current=temperature_2m,relative_humidity_2m,weather_code&timezone=Asia%2FBangkok";
 
     if (http->Open("GET", url)) {
