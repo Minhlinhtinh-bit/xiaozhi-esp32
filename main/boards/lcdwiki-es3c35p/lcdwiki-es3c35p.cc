@@ -1,4 +1,5 @@
 #include "application.h"
+#include "network_interface.h"
 #include "button.h"
 #include "codecs/es8311_audio_codec.h"
 #include "config.h"
@@ -240,11 +241,14 @@ static const char* weather_code_to_vi(int code) {
 }
 
 static void fetch_hanoi_weather() {
-    auto http = Board::GetInstance().CreateHttp();
+     auto network = Board::GetInstance().GetNetwork();
+    if (!network) return;
+    auto http = network->CreateHttp(0);
     if (!http) return;
 
     const char* url =
         "https://open-meteo.com"
+        "?latitude=21.0285&longitude=105.8542"
         "&current=temperature_2m,relative_humidity_2m,weather_code&timezone=Asia%2FBangkok";
 
     if (http->Open("GET", url)) {
