@@ -294,7 +294,7 @@ static void clock_and_weather_task(void* arg) {
 
         if (timeinfo.tm_year > (2020 - 1900)) {
             char time_buf[32];
-            char date_buf[];
+            char date_buf[48];
             snprintf(time_buf, sizeof(time_buf), "%02d:%02d", timeinfo.tm_hour, timeinfo.tm_min);
             snprintf(date_buf, sizeof(date_buf), "%02d/%02d/%04d", timeinfo.tm_mday,
                      timeinfo.tm_mon + 1, timeinfo.tm_year + 1900);
