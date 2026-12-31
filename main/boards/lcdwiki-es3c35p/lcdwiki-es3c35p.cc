@@ -22,6 +22,7 @@
 #include <lvgl.h>
 #include <nvs.h>
 #include <nvs_flash.h>
+#include <cstring>
 #include <ctime>
 #include <string>
 
@@ -38,7 +39,29 @@ static_assert(!DISPLAY_SWAP_XY, "ST77922 does not support swapping the X and Y a
 static i2c_master_dev_handle_t touch_dev_handle = NULL;
 static uint8_t touch_max_points = 1;
 static lv_obj_t* s_home_layer = nullptr;
+static lv_obj_t* s_floating_home_btn = nullptr;
 static bool s_home_visible = true;
+
+static void show_home_screen() {
+    if (s_home_layer) {
+        lv_obj_clear_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_floating_home_btn) {
+        lv_obj_add_flag(s_floating_home_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    s_home_visible = true;
+}
+
+static void hide_home_screen() {
+    if (s_home_layer) {
+        lv_obj_add_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_floating_home_btn) {
+        lv_obj_clear_flag(s_floating_home_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_floating_home_btn);
+    }
+    s_home_visible = false;
+}
 
 static esp_err_t touch_i2c_read(uint16_t reg, uint8_t* data, size_t len) {
     if (touch_dev_handle == NULL)
@@ -286,7 +309,10 @@ static void clock_and_weather_task(void* arg) {
     esp_sntp_setservername(0, "pool.ntp.org");
     esp_sntp_init();
 
-    int weather_tick = 1790;
+    int weather_tick = 1795;
+    int idle_seconds = 0;
+    bool was_talking = false;
+
     while (true) {
         time_t now;
         struct tm timeinfo;
@@ -302,6 +328,23 @@ static void clock_and_weather_task(void* arg) {
             if (lvgl_port_lock(50)) {
                 home_ui_update_clock(time_buf, date_buf);
                 lvgl_port_unlock();
+            }
+        }
+
+        // Tự động quay về Màn hình chính sau 3 giây khi AI nói chuyện xong
+        auto state = Application::GetInstance().GetDeviceState();
+        if (state == kDeviceStateListening || state == kDeviceStateSpeaking ||
+            state == kDeviceStateConnecting) {
+            was_talking = true;
+            idle_seconds = 0;
+        } else if (state == kDeviceStateIdle && was_talking && !s_home_visible) {
+            if (++idle_seconds >= 3) {
+                was_talking = false;
+                idle_seconds = 0;
+                if (lvgl_port_lock(50)) {
+                    show_home_screen();
+                    lvgl_port_unlock();
+                }
             }
         }
 
@@ -428,26 +471,48 @@ public:
         lv_obj_set_style_pad_all(s_home_layer, 0, 0);
         lv_obj_set_style_border_width(s_home_layer, 0, 0);
 
+        // Nút Home nổi trên màn hình mắt AI (ẩn khi đang ở màn hình chính)
+        s_floating_home_btn = lv_button_create(scr);
+        lv_obj_set_size(s_floating_home_btn, 76, 34);
+        lv_obj_align(s_floating_home_btn, LV_ALIGN_TOP_RIGHT, -8, 8);
+        lv_obj_set_style_bg_color(s_floating_home_btn, lv_color_hex(0x2563EB), 0);
+        lv_obj_set_style_bg_opa(s_floating_home_btn, LV_OPA_80, 0);
+        lv_obj_set_style_radius(s_floating_home_btn, 16, 0);
+        lv_obj_add_flag(s_floating_home_btn, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_t* lbl_home = lv_label_create(s_floating_home_btn);
+        lv_label_set_text(lbl_home, "Home");
+        lv_obj_center(lbl_home);
+
+        lv_obj_add_event_cb(
+            s_floating_home_btn,
+            [](lv_event_t*) {
+                show_home_screen();
+            },
+            LV_EVENT_CLICKED, nullptr);
+
         HomeUiCallbacks cb;
         cb.on_mic_clicked = []() {
-            if (s_home_layer) {
-                lv_obj_add_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
-                s_home_visible = false;
-            }
+            hide_home_screen();
             Application::GetInstance().ToggleChatState();
         };
         cb.on_switch_to_ai_face = []() {
-            if (s_home_layer) {
-                lv_obj_add_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
-                s_home_visible = false;
-            }
+            hide_home_screen();
         };
         cb.on_media_action = [](const char* action) {
-            if (s_home_layer) {
-                lv_obj_add_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
-                s_home_visible = false;
+            hide_home_screen();
+            auto& app = Application::GetInstance();
+            if (action && strcmp(action, "radio") == 0) {
+                app.SendWakeWordDetected("Mở đài phát thanh VOV giao thông");
+            } else if (action && strcmp(action, "youtube") == 0) {
+                app.SendWakeWordDetected("Mở nhạc trên YouTube");
+            } else if (action && strcmp(action, "zingmp3") == 0) {
+                app.SendWakeWordDetected("Mở bảng xếp hạng nhạc trẻ Zing MP3");
+            } else if (action && strcmp(action, "spotify") == 0) {
+                app.SendWakeWordDetected("Mở danh sách nhạc hot trên Spotify");
+            } else {
+                app.ToggleChatState();
             }
-            Application::GetInstance().ToggleChatState();
         };
         cb.on_volume_changed = [this](int vol) {
             GetAudioCodec()->SetOutputVolume(vol);
@@ -456,6 +521,7 @@ public:
             GetBacklight()->SetBrightness(br, true);
         };
         cb.on_wifi_reconfig = [this]() {
+            hide_home_screen();
             EnterWifiConfigMode();
         };
         cb.on_device_name_saved = [](const char* name) {
@@ -480,17 +546,6 @@ public:
             nvs_close(h);
         }
 
-        // Chạm vào màn hình mắt AI khi đang ẩn Home sẽ mở lại Màn hình chính
-        lv_obj_add_event_cb(
-            scr,
-            [](lv_event_t* e) {
-                if (!s_home_visible && s_home_layer) {
-                    lv_obj_clear_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
-                    s_home_visible = true;
-                }
-            },
-            LV_EVENT_CLICKED, nullptr);
-
         lvgl_port_unlock();
         xTaskCreatePinnedToCore(clock_and_weather_task, "clock_weather", 10240, nullptr, 2, nullptr, 0);
     }
@@ -499,6 +554,10 @@ public:
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
+                if (lvgl_port_lock(50)) {
+                    hide_home_screen();
+                    lvgl_port_unlock();
+                }
                 EnterWifiConfigMode();
                 return;
             }
@@ -527,7 +586,7 @@ public:
         GetBacklight()->RestoreBrightness();
         xTaskCreatePinnedToCore(
             [](void* param) {
-                vTaskDelay(pdMS_TO_TICKS(2000));
+                vTaskDelay(pdMS_TO_TICKS());
                 static_cast<LCDWikiES3C35P_Board*>(param)->InitializeHomeUi();
                 vTaskDelete(nullptr);
             },
