@@ -489,7 +489,7 @@ private:
             LV_EVENT_CLICKED, nullptr);
 
         lvgl_port_unlock();
-        xTaskCreatePinnedToCore(clock_and_weather_task, "clock_weather", 4096, nullptr, 2, nullptr, 0);
+        xTaskCreatePinnedToCore(clock_and_weather_task, "clock_weather", 10240, nullptr, 2, nullptr, 0);
     }
 
     void InitializeButtons() {
