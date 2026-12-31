@@ -3,22 +3,32 @@
 #include "codecs/es8311_audio_codec.h"
 #include "config.h"
 #include "display/lcd_display.h"
+#include "home_ui.h"
 #include "led/single_led.h"
 #include "mcp_server.h"
 #include "wifi_board.h"
 
+#include <cJSON.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_common.h>
+#include <esp_crt_bundle.h>
+#include <esp_http_client.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_st77922.h>
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
+#include <esp_sntp.h>
+#include <esp_wifi.h>
 #include <lvgl.h>
+#include <nvs.h>
+#include <nvs_flash.h>
+#include <ctime>
+#include <string>
 
 #define TAG "LCDWikiES3C35P"
 
-// ---- ST77922 touch controller (I2C addr 0x55, FT6336G-compatible) ----
+// ---- ST77922 touch controller (I2C addr 0x55) ----
 #define TOUCH_I2C_ADDR 0x55
 #define TOUCH_REG_INFO 0x0010
 #define TOUCH_REG_MAX_TOUCHES 0x0009
@@ -28,6 +38,8 @@ static_assert(!DISPLAY_SWAP_XY, "ST77922 does not support swapping the X and Y a
 
 static i2c_master_dev_handle_t touch_dev_handle = NULL;
 static uint8_t touch_max_points = 1;
+static lv_obj_t* s_home_layer = nullptr;
+static bool s_home_visible = true;
 
 static esp_err_t touch_i2c_read(uint16_t reg, uint8_t* data, size_t len) {
     if (touch_dev_handle == NULL)
@@ -54,7 +66,6 @@ static void touchpad_read(lv_indev_t*, lv_indev_data_t* data) {
                 if (buf[i * 7] & 0x80) {
                     int16_t x = ((buf[i * 7] & 0x3F) << 8) | buf[i * 7 + 1];
                     int16_t y = ((buf[i * 7 + 2] & 0x3F) << 8) | buf[i * 7 + 3];
-                    // Ignore jitter < 4px to reduce unwanted scroll on tap
                     int16_t dx = x - last_x, dy = y - last_y;
                     if (dx > 3 || dx < -3 || dy > 3 || dy < -3) {
                         last_x = x;
@@ -156,7 +167,6 @@ static const st77922_lcd_init_cmd_t lcd_init_cmds[] = {
     {0x35, (uint8_t[]){0x01}, 1, 20},
 };
 
-// ---- Display class with ST77922 4-pixel alignment ----
 static void st77922_rounder_cb(lv_event_t* e) {
     lv_area_t* area = (lv_area_t*)lv_event_get_param(e);
     area->x1 = (area->x1 >> 2) << 2;
@@ -220,6 +230,97 @@ public:
     }
 };
 
+// ---- Cập nhật thời tiết Hà Nội từ Open-Meteo ----
+static const char* weather_code_to_vi(int code) {
+    if (code == 0) return "Trời quang";
+    if (code <= 3) return "Có mây";
+    if (code == 45 || code == 48) return "Sương mù";
+    if (code >= 51 && code <= 67) return "Có mưa";
+    if (code >= 80 && code <= 82) return "Mưa rào";
+    if (code >= 95) return "Có dông";
+    return "Nhiều mây";
+}
+
+static void fetch_hanoi_weather() {
+    esp_http_client_config_t cfg = {};
+    cfg.url = "https://open-meteo.com";
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 5000;
+
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) return;
+
+    if (esp_http_client_open(client, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(client);
+        char buf[512] = {0};
+        int len = esp_http_client_read(client, buf, sizeof(buf) - 1);
+        if (len > 0) {
+            cJSON* root = cJSON_Parse(buf);
+            if (root) {
+                cJSON* cur = cJSON_GetObjectItem(root, "current");
+                if (cur) {
+                    cJSON* t = cJSON_GetObjectItem(cur, "temperature_2m");
+                    cJSON* h = cJSON_GetObjectItem(cur, "relative_humidity_2m");
+                    cJSON* w = cJSON_GetObjectItem(cur, "weather_code");
+                    WeatherData wd;
+                    if (cJSON_IsNumber(t)) wd.temp_c = (float)t->valuedouble;
+                    if (cJSON_IsNumber(h)) wd.humidity = h->valueint;
+                    if (cJSON_IsNumber(w)) wd.summary = weather_code_to_vi(w->valueint);
+
+                    if (lvgl_port_lock(100)) {
+                        home_ui_update_weather(wd);
+                        lvgl_port_unlock();
+                    }
+                }
+                cJSON_Delete(root);
+            }
+        }
+    }
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+}
+
+static void clock_and_weather_task(void* arg) {
+    setenv("TZ", "ICT-7", 1);
+    tzset();
+    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_init();
+
+    int weather_tick = 1790;
+    while (true) {
+        time_t now;
+        struct tm timeinfo;
+        time(&now);
+        localtime_r(&now, &timeinfo);
+
+        if (timeinfo.tm_year > (2020 - 1900)) {
+            char time_buf[16];
+            char date_buf[24];
+            snprintf(time_buf, sizeof(time_buf), "%02d:%02d", timeinfo.tm_hour, timeinfo.tm_min);
+            snprintf(date_buf, sizeof(date_buf), "%02d/%02d/%04d", timeinfo.tm_mday,
+                     timeinfo.tm_mon + 1, timeinfo.tm_year + 1900);
+            if (lvgl_port_lock(50)) {
+                home_ui_update_clock(time_buf, date_buf);
+                lvgl_port_unlock();
+            }
+        }
+
+        wifi_ap_record_t ap_info;
+        if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+            if (lvgl_port_lock(50)) {
+                home_ui_set_wifi_ssid((const char*)ap_info.ssid);
+                lvgl_port_unlock();
+            }
+            if (++weather_tick >= 1800) {
+                weather_tick = 0;
+                fetch_hanoi_weather();
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 class LCDWikiES3C35P_Board : public WifiBoard {
 private:
     Button boot_button_;
@@ -256,7 +357,6 @@ private:
         esp_lcd_panel_io_handle_t panel_io = nullptr;
         esp_lcd_panel_handle_t panel = nullptr;
 
-        ESP_LOGI(TAG, "Install QSPI panel IO");
         esp_lcd_panel_io_spi_config_t io_config = {};
         io_config.cs_gpio_num = DISPLAY_CS_PIN;
         io_config.dc_gpio_num = GPIO_NUM_NC;
@@ -268,7 +368,6 @@ private:
         io_config.flags.quad_mode = true;
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(SPI2_HOST, &io_config, &panel_io));
 
-        ESP_LOGI(TAG, "Install ST77922 LCD driver");
         st77922_vendor_config_t vendor_config = {
             .init_cmds = lcd_init_cmds,
             .init_cmds_size = sizeof(lcd_init_cmds) / sizeof(st77922_lcd_init_cmd_t),
@@ -307,19 +406,93 @@ private:
         gpio_set_level(TOUCH_RST_PIN, 1);
         vTaskDelay(pdMS_TO_TICKS(100));
 
-        // Read max supported touch points
         uint8_t max_pts;
         if (touch_i2c_read(TOUCH_REG_MAX_TOUCHES, &max_pts, 1) == ESP_OK && max_pts > 0 &&
             max_pts <= 5) {
             touch_max_points = max_pts;
         }
-        ESP_LOGI(TAG, "Touch max points: %d", touch_max_points);
 
         lv_indev_t* indev = lv_indev_create();
         lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(indev, touchpad_read);
         lv_indev_set_disp(indev, lv_display_get_default());
-        ESP_LOGI(TAG, "Touch initialized successfully");
+    }
+
+    void InitializeHomeUi() {
+        if (!lvgl_port_lock(500)) return;
+
+        lv_obj_t* scr = lv_screen_active();
+        s_home_layer = lv_obj_create(scr);
+        lv_obj_set_size(s_home_layer, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+        lv_obj_set_pos(s_home_layer, 0, 0);
+        lv_obj_set_style_pad_all(s_home_layer, 0, 0);
+        lv_obj_set_style_border_width(s_home_layer, 0, 0);
+
+        HomeUiCallbacks cb;
+        cb.on_mic_clicked = []() {
+            if (s_home_layer) {
+                lv_obj_add_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
+                s_home_visible = false;
+            }
+            Application::GetInstance().ToggleChatState();
+        };
+        cb.on_switch_to_ai_face = []() {
+            if (s_home_layer) {
+                lv_obj_add_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
+                s_home_visible = false;
+            }
+        };
+        cb.on_media_action = [](const char* action) {
+            if (s_home_layer) {
+                lv_obj_add_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
+                s_home_visible = false;
+            }
+            Application::GetInstance().ToggleChatState();
+        };
+        cb.on_volume_changed = [this](int vol) {
+            GetAudioCodec()->SetOutputVolume(vol);
+        };
+        cb.on_brightness_changed = [this](int br) {
+            GetBacklight()->SetBrightness(br, true);
+        };
+        cb.on_wifi_reconfig = [this]() {
+            EnterWifiConfigMode();
+        };
+        cb.on_device_name_saved = [](const char* name) {
+            nvs_handle_t h;
+            if (nvs_open("device", NVS_READWRITE, &h) == ESP_OK) {
+                nvs_set_str(h, "name", name);
+                nvs_commit(h);
+                nvs_close(h);
+            }
+        };
+
+        home_ui_create(s_home_layer, cb);
+
+        // Nạp tên thiết bị đã lưu từ NVS
+        nvs_handle_t h;
+        if (nvs_open("device", NVS_READONLY, &h) == ESP_OK) {
+            char saved_name[64] = {0};
+            size_t len = sizeof(saved_name);
+            if (nvs_get_str(h, "name", saved_name, &len) == ESP_OK) {
+                home_ui_set_device_name(saved_name);
+            }
+            nvs_close(h);
+        }
+
+        // Chạm vào màn hình mắt AI khi đang ẩn Home sẽ mở lại Màn hình chính
+        lv_obj_add_event_cb(
+            scr,
+            [](lv_event_t* e) {
+                if (!s_home_visible && s_home_layer) {
+                    lv_obj_clear_flag(s_home_layer, LV_OBJ_FLAG_HIDDEN);
+                    s_home_visible = true;
+                }
+            },
+            LV_EVENT_CLICKED, nullptr);
+
+        lvgl_port_unlock();
+        xTaskCreatePinnedToCore(clock_and_weather_task, "clock_weather", 4096, nullptr, 2, nullptr, 0);
     }
 
     void InitializeButtons() {
@@ -353,6 +526,7 @@ public:
         InitializeButtons();
         InitializeTools();
         GetBacklight()->RestoreBrightness();
+        InitializeHomeUi();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
