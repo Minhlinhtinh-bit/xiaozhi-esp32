@@ -11,8 +11,6 @@
 #include <cJSON.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_common.h>
-#include <esp_crt_bundle.h>
-#include <esp_http_client.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_st77922.h>
@@ -242,20 +240,17 @@ static const char* weather_code_to_vi(int code) {
 }
 
 static void fetch_hanoi_weather() {
-    esp_http_client_config_t cfg = {};
-    cfg.url = "https://open-meteo.com";
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
-    cfg.timeout_ms = 5000;
+    auto http = Board::GetInstance().CreateHttp();
+    if (!http) return;
 
-    esp_http_client_handle_t client = esp_http_client_init(&cfg);
-    if (!client) return;
+    const char* url =
+        "https://open-meteo.com"
+        "&current=temperature_2m,relative_humidity_2m,weather_code&timezone=Asia%2FBangkok";
 
-    if (esp_http_client_open(client, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(client);
-        char buf[512] = {0};
-        int len = esp_http_client_read(client, buf, sizeof(buf) - 1);
-        if (len > 0) {
-            cJSON* root = cJSON_Parse(buf);
+    if (http->Open("GET", url)) {
+        if (http->GetStatusCode() == 200) {
+            std::string body = http->ReadAll();
+            cJSON* root = cJSON_Parse(body.c_str());
             if (root) {
                 cJSON* cur = cJSON_GetObjectItem(root, "current");
                 if (cur) {
@@ -275,9 +270,8 @@ static void fetch_hanoi_weather() {
                 cJSON_Delete(root);
             }
         }
+        http->Close();
     }
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
 }
 
 static void clock_and_weather_task(void* arg) {
